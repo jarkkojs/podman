@@ -85,6 +85,8 @@ Any recent Podman release should be able to run rootless without any additional 
 
 A little configuration by an administrator is required before rootless Podman can be used, the necessary setup is documented [here](https://github.com/containers/podman/blob/main/docs/tutorials/rootless_tutorial.md).
 
+On Linux kernels supporting `userns_set_idmap(2)` and `nsexec_open(2)`, Podman opportunistically configures user namespace ID mappings via `userns_set_idmap(2)` (falling back to `/proc/<pid>/{setgroups,uid_map,gid_map}` otherwise) and provides a built-in `nsexec` runtime (`--runtime=nsexec`, also used opportunistically for default pod infra containers with private user namespaces) that populates detached mount namespaces and spawns container processes directly via `CLONE_INTO_NSEXEC` without an embryonic init process.
+
 ## Podman Desktop
 
 [Podman Desktop](https://podman-desktop.io/) provides a local development environment for Podman and Kubernetes on Linux, Windows, and Mac machines.
