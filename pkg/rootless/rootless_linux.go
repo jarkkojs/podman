@@ -19,6 +19,7 @@ import (
 	"github.com/moby/sys/capability"
 	"github.com/sirupsen/logrus"
 	"go.podman.io/podman/v6/pkg/errorhandling"
+	"go.podman.io/podman/v6/pkg/nsexec"
 	"go.podman.io/storage/pkg/idtools"
 	pmount "go.podman.io/storage/pkg/mount"
 	"go.podman.io/storage/pkg/unshare"
@@ -193,6 +194,95 @@ func GetConfiguredMappings(quiet bool) ([]idtools.IDMap, []idtools.IDMap, error)
 	return uids, gids, nil
 }
 
+func parseProcIDMapExtents(path string) ([]nsexec.IDMapExtent, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var extents []nsexec.IDMapExtent
+	for line := range bytes.SplitSeq(content, []byte{'\n'}) {
+		fields := strings.Fields(string(line))
+		if len(fields) == 0 {
+			continue
+		}
+		if len(fields) != 3 {
+			return nil, fmt.Errorf("invalid idmap line in %s", path)
+		}
+		first, err := strconv.ParseUint(fields[0], 10, 32)
+		if err != nil {
+			return nil, err
+		}
+		lowerFirst, err := strconv.ParseUint(fields[1], 10, 32)
+		if err != nil {
+			return nil, err
+		}
+		count, err := strconv.ParseUint(fields[2], 10, 32)
+		if err != nil {
+			return nil, err
+		}
+		if count == 4294967295 {
+			extents = append(extents,
+				nsexec.IDMapExtent{First: 0, LowerFirst: 0, Count: 1},
+				nsexec.IDMapExtent{First: 1, LowerFirst: 1, Count: 4294967294},
+			)
+			continue
+		}
+		extents = append(extents, nsexec.IDMapExtent{
+			First:      uint32(first),
+			LowerFirst: uint32(lowerFirst),
+			Count:      uint32(count),
+		})
+	}
+	if len(extents) == 0 {
+		return nil, fmt.Errorf("empty idmap in %s", path)
+	}
+	return extents, nil
+}
+
+func copyMappingsUsernsIDMap(usernsFD int) error {
+	if os.Geteuid() != 0 {
+		return errors.New("copying mappings is allowed only for root")
+	}
+	if usernsFD < 0 {
+		return unix.EBADF
+	}
+	uidExtents, err := parseProcIDMapExtents("/proc/self/uid_map")
+	if err != nil {
+		return err
+	}
+	gidExtents, err := parseProcIDMapExtents("/proc/self/gid_map")
+	if err != nil {
+		return err
+	}
+	var flags uint32
+	if sg, err := os.ReadFile("/proc/self/setgroups"); err == nil && strings.TrimSpace(string(sg)) == "allow" {
+		flags = nsexec.SetgroupsAllowed
+	}
+	return nsexec.SetUsernsIDMap(usernsFD, uidExtents, gidExtents, nil, flags)
+}
+
+func singleMappingsUsernsIDMap(usernsFD int, mapUID, mapGID bool) error {
+	if usernsFD < 0 {
+		return unix.EBADF
+	}
+	var uidExtents, gidExtents []nsexec.IDMapExtent
+	if mapUID {
+		uidExtents = []nsexec.IDMapExtent{{
+			First:      0,
+			LowerFirst: uint32(os.Geteuid()),
+			Count:      1,
+		}}
+	}
+	if mapGID {
+		gidExtents = []nsexec.IDMapExtent{{
+			First:      0,
+			LowerFirst: uint32(os.Getegid()),
+			Count:      1,
+		}}
+	}
+	return nsexec.SetUsernsIDMap(usernsFD, uidExtents, gidExtents, nil, 0)
+}
+
 func copyMappings(from, to string) error {
 	// when running as non-root always go through the newuidmap/newgidmap
 	// configuration since this is the expectation when running on Kubernetes
@@ -294,12 +384,26 @@ func becomeRootInUserNS(stateDir string) (_ bool, _ int, retErr error) {
 	uidMap := fmt.Sprintf("/proc/%d/uid_map", pid)
 	gidMap := fmt.Sprintf("/proc/%d/gid_map", pid)
 
-	uidsMapped := false
-
-	if err := copyMappings("/proc/self/uid_map", uidMap); err == nil {
-		uidsMapped = true
+	usernsFD, usernsErr := unix.Open(fmt.Sprintf("/proc/%d/ns/user", pid), unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if usernsErr == nil {
+		defer unix.Close(usernsFD)
 	}
 
+	uidsMapped := false
+	gidsMapped := false
+
+	if usernsErr == nil {
+		if err := copyMappingsUsernsIDMap(usernsFD); err == nil {
+			uidsMapped = true
+			gidsMapped = true
+		}
+	}
+
+	if !uidsMapped {
+		if err := copyMappings("/proc/self/uid_map", uidMap); err == nil {
+			uidsMapped = true
+		}
+	}
 	if uids != nil && !uidsMapped {
 		err := tryMappingTool(true, pid, os.Geteuid(), uids)
 		// If some mappings were specified, do not ignore the error
@@ -308,8 +412,37 @@ func becomeRootInUserNS(stateDir string) (_ bool, _ int, retErr error) {
 		}
 		uidsMapped = err == nil
 	}
+
+	if !gidsMapped {
+		if err := copyMappings("/proc/self/gid_map", gidMap); err == nil {
+			gidsMapped = true
+		}
+	}
+	if gids != nil && !gidsMapped {
+		err := tryMappingTool(false, pid, os.Getegid(), gids)
+		// If some mappings were specified, do not ignore the error
+		if err != nil && len(gids) > 0 {
+			return false, -1, err
+		}
+		gidsMapped = err == nil
+	}
+
 	if !uidsMapped {
 		logrus.Warnf("Using rootless single mapping into the namespace. This might break some images. Check /etc/subuid and /etc/subgid for adding sub*ids if not using a network user")
+	}
+
+	if (!uidsMapped || !gidsMapped) && usernsErr == nil {
+		err := singleMappingsUsernsIDMap(usernsFD, !uidsMapped, !gidsMapped)
+		if err == nil {
+			logrus.Debugf("configured user namespace via userns_set_idmap")
+			uidsMapped = true
+			gidsMapped = true
+		} else if !nsexec.IsUnsupported(err) {
+			return false, -1, fmt.Errorf("cannot configure user namespace via userns_set_idmap: %w", err)
+		}
+	}
+
+	if !uidsMapped {
 		setgroups := fmt.Sprintf("/proc/%d/setgroups", pid)
 		err = os.WriteFile(setgroups, []byte("deny\n"), 0o666)
 		if err != nil {
@@ -324,18 +457,6 @@ func becomeRootInUserNS(stateDir string) (_ bool, _ int, retErr error) {
 		logrus.Debugf("write uid_map exited with 0")
 	}
 
-	gidsMapped := false
-	if err := copyMappings("/proc/self/gid_map", gidMap); err == nil {
-		gidsMapped = true
-	}
-	if gids != nil && !gidsMapped {
-		err := tryMappingTool(false, pid, os.Getegid(), gids)
-		// If some mappings were specified, do not ignore the error
-		if err != nil && len(gids) > 0 {
-			return false, -1, err
-		}
-		gidsMapped = err == nil
-	}
 	if !gidsMapped {
 		err = os.WriteFile(gidMap, fmt.Appendf(nil, "%d %d 1\n", 0, os.Getegid()), 0o666)
 		if err != nil {
