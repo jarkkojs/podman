@@ -521,6 +521,8 @@ func makeRuntime(ctx context.Context, runtime *Runtime) (retErr error) {
 		runtime.ociRuntimes[name] = ociRuntime
 	}
 
+	registerNsexecOCIRuntime(runtime)
+
 	// Do we have a default OCI runtime?
 	if runtime.config.Engine.OCIRuntime != "" {
 		// If the string starts with / it's a path to a runtime
