@@ -256,6 +256,9 @@ func (r *Runtime) setupContainer(ctx context.Context, ctr *Container) (_ *Contai
 		if err != nil {
 			return nil, err
 		}
+		if ctr.IsDefaultInfra() && ctr.config.OCIRuntime == r.defaultOCIRuntime.Name() && preferRunfdForDefaultInfra(ctr) {
+			ctr.config.OCIRuntime = runfdOCIRuntimeName
+		}
 	}
 
 	// normalize the networks to names

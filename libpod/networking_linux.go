@@ -119,7 +119,7 @@ func (r *Runtime) createNetNS(ctr *Container) (n string, q map[string]types.Stat
 
 // Configure the network namespace using the container process
 func (r *Runtime) setupNetNS(ctr *Container) error {
-	nsProcess := fmt.Sprintf("/proc/%d/ns/net", ctr.state.PID)
+	nsProcess := containerNetNSSourcePath(ctr)
 	nsPath, err := netns.NewNSFrom(nsProcess)
 	if err != nil {
 		return err
