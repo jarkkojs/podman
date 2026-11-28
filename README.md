@@ -85,6 +85,13 @@ Any recent Podman release should be able to run rootless without any additional 
 
 A little configuration by an administrator is required before rootless Podman can be used, the necessary setup is documented [here](https://github.com/containers/podman/blob/main/docs/tutorials/rootless_tutorial.md).
 
+On Linux kernels that support `NS_SET_IDMAP`, Podman uses the ioctl to configure
+user namespace ID mappings, falling back to `/proc/<pid>/{setgroups,uid_map,gid_map}`
+otherwise. The built-in `runfd` runtime (`--runtime=runfd`) uses `runfd(2)` to set
+up detached mount namespaces and `CLONE_INTO_RUN` to start containers directly.
+Podman also selects `runfd` by default for eligible pod infra containers with
+private user namespaces.
+
 ## Podman Desktop
 
 [Podman Desktop](https://podman-desktop.io/) provides a local development environment for Podman and Kubernetes on Linux, Windows, and Mac machines.
