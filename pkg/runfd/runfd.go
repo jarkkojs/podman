@@ -33,3 +33,31 @@ type IDMapExtent struct {
 	Count      uint32
 	Reserved   uint32
 }
+
+// SpawnSpec describes a process to spawn directly into a run via
+// clone3(CLONE_INTO_RUN) followed immediately by execve(2). All slices
+// and file descriptors are borrowed for the duration of Spawn.
+type SpawnSpec struct {
+	Path            string
+	Args            []string
+	Env             []string
+	Cwd             string
+	Hostname        string
+	UID             uint32
+	GID             uint32
+	AdditionalGIDs  []uint32
+	Umask           *uint32
+	NoNewPrivileges bool
+	CgroupFD        int
+	StdinFD         int
+	StdoutFD        int
+	StderrFD        int
+}
+
+// WaitResult reports the exit information of a run init process returned
+// by waitid(P_RUNFD).
+type WaitResult struct {
+	PID        int
+	ExitStatus int
+	Signal     int
+}

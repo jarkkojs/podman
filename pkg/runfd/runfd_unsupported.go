@@ -75,3 +75,13 @@ func CloneMount(_, _ int, _, _ string) error {
 func (h *Handle) SendSignal(_ syscall.Signal) error {
 	return ErrUnsupported
 }
+
+// Spawn is unsupported on non-Linux platforms.
+func (h *Handle) Spawn(_ *SpawnSpec) (int, error) {
+	return -1, ErrUnsupported
+}
+
+// Wait is unsupported on non-Linux platforms.
+func (h *Handle) Wait(_ int) (WaitResult, error) {
+	return WaitResult{}, ErrUnsupported
+}
